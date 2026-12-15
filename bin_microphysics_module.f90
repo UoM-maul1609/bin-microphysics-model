@@ -233,6 +233,7 @@
         integer(i4b) :: chamber_bl_mix=0_i4b, chamber_bl_evap_mode=2_i4b, &
                         chamber_bl_wall_water_mode=0_i4b, &
                         chamber_fan_loss=0_i4b, chamber_wall_loss=0_i4b
+        real(wp) :: chamber_bl_hom_fraction=0.5_wp
         real(wp) :: chamber_bl_tau=60._wp, chamber_bl_alpha_t=1._wp, &
                     chamber_bl_temp_offset=0._wp, &
                     chamber_bl_evap_size_exp=2._wp, &
@@ -478,7 +479,7 @@
                     qtot_chamber
         namelist /chamber_options/ n_levels_c, &
                     chamber_force_pressure, chamber_force_temperature, chamber_force_qtot, &
-                    chamber_bl_mix, chamber_bl_tau, chamber_bl_evap_mode, &
+                    chamber_bl_mix, chamber_bl_tau, chamber_bl_evap_mode, chamber_bl_hom_fraction, &
                     chamber_bl_alpha_t, chamber_bl_temp_offset, &
                     chamber_bl_evap_size_exp, chamber_bl_inhom_size_exp, &
                     chamber_bl_wall_water_mode, chamber_wall_liquid_fraction, &
@@ -550,6 +551,7 @@
         chamber_bl_tau=60._wp
         chamber_bl_alpha_t=1._wp
         chamber_bl_evap_mode=2_i4b
+        chamber_bl_hom_fraction=0.5_wp
         chamber_bl_temp_offset=0._wp
         chamber_bl_evap_size_exp=2._wp
         chamber_bl_inhom_size_exp=-1._wp
@@ -598,8 +600,10 @@
             'chamber_bl_tau must be > 0 when chamber_bl_mix is enabled'
         if (chamber_bl_alpha_t.lt.0._wp .or. chamber_bl_alpha_t.gt.1._wp) &
             error stop 'chamber_bl_alpha_t must be between 0 and 1'
-        if (chamber_bl_evap_mode.lt.1 .or. chamber_bl_evap_mode.gt.2) error stop &
-            'chamber_bl_evap_mode must be 1 (homogeneous D2) or 2 (extreme inhomogeneous)'
+        if (chamber_bl_evap_mode.lt.1 .or. chamber_bl_evap_mode.gt.3) error stop &
+            'chamber_bl_evap_mode must be 1 (homogeneous), 2 (inhomogeneous) or 3 (mixed)'
+        if (chamber_bl_hom_fraction.lt.0._wp .or. chamber_bl_hom_fraction.gt.1._wp) &
+            error stop 'chamber_bl_hom_fraction must be between 0 and 1'
         ! Deprecated compatibility alias.  Old namelists may still contain
         ! chamber_bl_inhom_size_exp.  A non-negative value overrides the new
         ! general evaporation exponent; new namelists should set only
@@ -10627,6 +10631,7 @@
             qbudget_check,ql_expected,ql_rep_tol,t_resid_bl,rh_resid_bl, &
             qv_after_flux,dq_cap,mdry_cap
         real(wp), allocatable :: fracliq(:),mresid(:)
+        real(wp) :: dq_inh,dq_hom
         logical :: liquid_exhausted
 
         parcel1%qchamber_bl_step=0._wp
@@ -10817,7 +10822,15 @@
             liquid_exhausted=(liq_event_capacity.le.tiny(1._wp)) .or. &
                 (dq_actual.ge.(1._wp-1.e-10_wp)*liq_event_capacity)
 
-        case(2)
+        case(2,3)
+            ! Mode 3 (mixed): a fraction chamber_bl_hom_fraction of the target is
+            ! first removed homogeneously; the remainder inhomogeneously below.
+            dq_inh=dq_evap_target
+            if (chamber_bl_evap_mode.eq.3) then
+                call apply_chamber_bl_homogeneous_evaporation( &
+                    chamber_bl_hom_fraction*dq_evap_target,dq_hom)
+                dq_inh=max(dq_evap_target-dq_hom,0._wp)
+            endif
             ! Inhomogeneous representation: selected wet particles evaporate
             ! completely to DRY aerosol residuals and survivors retain their
             ! original size.  This represents unresolved mixing of wall-
@@ -10844,7 +10857,7 @@
             ! Complete evaporation means zero liquid water on the residual
             ! during this operator.  Normal condensation may rehydrate it later.
             call chamber_bl_residual_water_masses(t_resid_bl,rh_resid_bl,mresid)
-            call chamber_bl_inhom_target_fractions(dq_evap_target,mresid, &
+            call chamber_bl_inhom_target_fractions(dq_inh,mresid, &
                 fracliq)
 
             call prepare_released_hydrometeor_aerosol(0._wp,0._wp,t_resid_bl, &
